@@ -1,0 +1,144 @@
+#include "thingProperties.h"
+#include <DHT.h>
+
+// --- MAPEAMENTO DE PINOS DO ESP32 ATUALIZADO ---
+#define DHTPIN          23    // Pino de dados do DHT11 (azul)
+#define DHTTYPE         DHT11 // ALTERADO PARA DHT11 (Sensor Azul)
+#define SW420_PIN       19    // Pino digital do sensor de vibração SW-420
+
+// Pinos do LED RGB
+#define RGB_RED_PIN     18    
+#define RGB_GREEN_PIN   5
+#define RGB_BLUE_PIN    21    // ALTERADO PARA O PINO 21
+
+#define STATUS_LED_PIN  2     // Led indicador de envio (Led embutido do ESP32)
+
+// --- INSTÂNCIAS ---
+DHT dht(DHTPIN, DHTTYPE);
+
+// --- VARIÁVEIS DE CONTROLE DE TEMPO ---
+unsigned long tempoAnteriorEnvio = 0;
+const long intervaloEnvio = 3000; // Envia dados e checa temperatura a cada 3 segundos
+
+void setup() {
+  Serial.begin(9600);
+  delay(1500); // Aguarda estabilização do Serial Monitor
+
+  // Configuração dos Pinos
+  pinMode(SW420_PIN, INPUT);
+  pinMode(RGB_RED_PIN, OUTPUT);
+  pinMode(RGB_GREEN_PIN, OUTPUT);
+  pinMode(RGB_BLUE_PIN, OUTPUT);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+
+  // Inicializa o sensor DHT11
+  dht.begin();
+
+  // Inicializa as propriedades do Arduino Cloud
+  initProperties();
+
+  // Conecta ao Arduino IoT Cloud
+  ArduinoCloud.begin(ArduinoIoTPreferredConnection);
+  
+  setDebugMessageLevel(2);
+  ArduinoCloud.printDebugInfo();
+
+  // Valores padrão iniciais caso a nuvem esteja zerada no primeiro boot
+  temp_max = 35.0;
+  temp_min = 15.0;
+  alarm_active = false;
+}
+
+void loop() {
+  // Mantém a conexão com a nuvem ativa e sincronizada
+  ArduinoCloud.update();
+
+  // SE O ALARME ESTIVER ATIVO: Efeito visual estilo polícia (Pisca Vermelho e Azul rapidamente)
+  // Roda fora do timer de envio para o alarme responder instantaneamente
+  if (alarm_active) {
+    setRGB(255, 0, 0); // Vermelho
+    delay(150);
+    setRGB(0, 0, 255); // Azul
+    delay(150);
+  }
+
+  unsigned long tempoAtual = millis();
+
+  // Rotina de leitura e sincronização com a nuvem
+  if (tempoAtual - tempoAnteriorEnvio >= intervaloEnvio) {
+    tempoAnteriorEnvio = tempoAtual;
+
+    // Só pisca o LED de status se o alarme principal não estiver tocando
+    if (!alarm_active) {
+      digitalWrite(STATUS_LED_PIN, HIGH);
+    }
+
+    // 1. Leitura dos Sensores
+    float novaTemperatura = dht.readTemperature();
+    vibration = (digitalRead(SW420_PIN) == HIGH); // TRUE se houver vibração
+
+    // Validação da leitura do DHT11
+    if (isnan(novaTemperatura)) {
+      Serial.println("Falha ao ler o sensor DHT11! Verifique as conexões.");
+    } else {
+      temperature = novaTemperatura; // Atualiza a variável que vai para a nuvem
+      
+      Serial.print("Temp: ");
+      Serial.print(temperature);
+      Serial.print(" °C | Max: ");
+      Serial.print(temp_max);
+      Serial.print(" | Min: ");
+      Serial.println(temp_min);
+      
+      // --- LÓGICA DE PROTEÇÃO / ALARME ---
+      if (temperature >= temp_max || temperature <= temp_min) {
+        alarm_active = true;
+        Serial.println("!!! ALERTA: Temperatura fora dos limites de segurança !!!");
+      } else {
+        alarm_active = false;
+        // Se estiver seguro, o LED RGB assume as cores normais de temperatura
+        controlarLEDRGB(temperature); 
+      }
+    }
+
+    Serial.print("Vibração detectada? ");
+    Serial.println(vibration ? "SIM" : "NÃO");
+
+    // Desliga o LED simples terminando o feedback visual de envio
+    if (!alarm_active) {
+      delay(100);
+      digitalWrite(STATUS_LED_PIN, LOW);
+    }
+  }
+}
+
+// Funções de callback chamadas quando você altera os limites na Dashboard/App
+void onTempMaxChange()  { 
+  Serial.print("Novo limite MAX recebido da nuvem: "); 
+  Serial.println(temp_max); 
+}
+
+void onTempMinChange()  { 
+  Serial.print("Novo limite MIN recebido da nuvem: "); 
+  Serial.println(temp_min); 
+}
+
+// Função auxiliar para mudar a cor do LED RGB (Configurado para Cátodo Comum)
+void setRGB(int r, int g, int b) {
+  analogWrite(RGB_RED_PIN, r);
+  analogWrite(RGB_GREEN_PIN, g);
+  analogWrite(RGB_BLUE_PIN, b);
+}
+
+// Controle de cor padrão (Quando NÃO está em estado de alarme)
+void controlarLEDRGB(float temp) {
+  if (temp < 20.0) {
+    setRGB(0, 0, 255); // Azul estável (Frio)
+  } 
+  else if (temp >= 20.0 && temp <= 28.0) {
+    setRGB(0, 255, 0); // Verde (Confortável)
+  } 
+  else {
+    setRGB(255, 165, 0); // Laranja (Quente, mas ainda abaixo do limite máximo do alarme)
+  }
+}
